@@ -99,7 +99,7 @@ class TestAdfBuilder:
         for confidence, reason in (
             ("high", "Same subsystem and matching acceptance criteria."),
             ("state", "Reused the ticket previously linked to this PR."),
-            ("auto", "Auto-created -- open upstream PR with no tracking ticket."),
+            ("auto", "Auto-created -- upstream PR with no tracking ticket."),
         ):
             payload = AdfBuilder.pr_comment(
                 make_pr(), "In Review", match_confidence=confidence, match_reason=reason

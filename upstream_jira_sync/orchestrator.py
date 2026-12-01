@@ -181,7 +181,9 @@ class SyncOrchestrator:
         )
 
         for issue in issues:
-            if self._state.is_issue_processed(issue.url):
+            if self._state.is_issue_processed(
+                issue.url
+            ) and not self._ticket_create_pending(issue.url, "claiming", "rfc"):
                 continue
             try:
                 self._classify_and_handle_issue(issue, member, summary)
@@ -192,6 +194,18 @@ class SyncOrchestrator:
                     issue.number,
                     member.github,
                 )
+
+    def _ticket_create_pending(self, issue_url: str, *intents: str) -> bool:
+        """True when the issue was classified as one of `intents` but its ticket
+        was never created (the Jira write failed), so the create is retried.
+        Shadow mode leaves the same state on purpose and is never retried."""
+        intent = self._state.ticketless_intent(issue_url)
+        if intent not in intents:
+            return False
+        mode = (
+            self._config.rfc_epic_mode if intent == "rfc" else self._config.claim_mode
+        )
+        return mode == "auto"
 
     def _classify_and_handle_issue(
         self,
@@ -460,9 +474,11 @@ class SyncOrchestrator:
             # A member PR that closing-references the issue outranks a prior
             # not_claiming comment verdict. Every other classification still
             # dedups.
-            if self._state.is_issue_processed(
-                linked.url
-            ) and not self._state.is_issue_not_claiming(linked.url):
+            if (
+                self._state.is_issue_processed(linked.url)
+                and not self._state.is_issue_not_claiming(linked.url)
+                and not self._ticket_create_pending(linked.url, "claiming", "pr_linked")
+            ):
                 continue
             try:
                 self._state.record_issue_classification(
@@ -705,7 +721,7 @@ class SyncOrchestrator:
                 self._note_co_authors(pr, None, summary)
                 return
             match_confidence = "auto"
-            match_reason = "Auto-created -- open upstream PR with no tracking ticket."
+            match_reason = "Auto-created -- upstream PR with no tracking ticket."
 
         self._try_estimate(pr, ticket, member, summary)
         self._add_pr_remote_links(pr, ticket)
@@ -1025,26 +1041,31 @@ class SyncOrchestrator:
         """Ensure a Jira ticket exists for an unmatched PR.
 
         Returns the ticket to keep syncing, or None when nothing should happen:
-        auto-create disabled, PR not open, shadow mode, or the PR's linked issues
-        were tracked instead.
+        auto-create disabled, PR closed without merging, shadow mode, or the PR's
+        linked issues were tracked instead.
         """
-        if not self._config.enable_auto_create or pr.state != "open":
+        if not self._config.enable_auto_create or pr.is_cancelled:
             return None
 
         existing = self._jira.find_tracking_ticket(
             pr.url, self._config.jira_project_key
         )
         if existing:
+            done = existing.is_status(self._status_name(CanonicalStatus.DONE))
+            if done and pr.state != "open":
+                return None
             # A revived PR whose ticket is Done: in auto mode the resolver will
             # reopen it; in shadow mode just log it.
-            if existing.is_status(self._status_name(CanonicalStatus.DONE)) and (
-                self._config.stale_pr_close_mode == "shadow"
-            ):
+            if done and self._config.stale_pr_close_mode == "shadow":
                 log.info(
                     "  [SHADOW] Would reopen %s for PR #%d", existing.key, pr.number
                 )
                 return None
             return existing
+
+        # A bot comment on a long-merged PR must not create a ticket for it.
+        if pr.state != "open" and self._human_activity_expired(pr):
+            return None
 
         # A PR that closing-references issues: track the issue(s), as before.
         if pr.linked_issues:

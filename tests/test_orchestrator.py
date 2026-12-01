@@ -34,6 +34,7 @@ from upstream_jira_sync.sprint import (
     sprints_to_provision,
     sweep_cutoff_date,
 )
+from upstream_jira_sync.resolver import StatusResolver
 from upstream_jira_sync.state import SyncState
 from upstream_jira_sync.tagging import TicketTagger
 
@@ -498,8 +499,41 @@ class TestIssueClaiming:
     def test_already_processed_issue_skipped(self, tmp_path):
         orch, _, _, clf, state = self._orch(tmp_path, claim_mode="auto")
         state.record_issue_classification(make_issue().url, "claiming", "prev")
+        state.set_issue_ticket(make_issue().url, "PROJ-7")
         orch.run()
         clf.classify.assert_not_called()
+
+    def test_failed_create_is_retried_on_the_next_run(self, tmp_path):
+        orch, _, jira, _, state = self._orch(tmp_path, claim_mode="auto")
+        jira.create_ticket.side_effect = [
+            _http_error(400),
+            jira.create_ticket.return_value,
+        ]
+        assert orch.run().errors == 1
+        assert orch.run().issues_created == 1
+        assert state.ticketless_intent(make_issue().url) is None
+
+    def test_failed_rfc_epic_create_is_retried(self, tmp_path):
+        orch, github, jira, _, state = self._orch(
+            tmp_path, enable_rfc_epics=True, rfc_epic_mode="auto"
+        )
+        rfc = replace(make_issue(), title="[RFC] Foo")
+        github.get_issues.return_value = [rfc]
+        jira.find_epic_for_rfc.return_value = None
+        jira.create_ticket.side_effect = [
+            _http_error(400),
+            make_ticket("PROJ-E", "Foo"),
+        ]
+        assert orch.run().errors == 1
+        orch.run()
+        assert state.ticketless_intent(rfc.url) is None
+        assert state.get_rfc_epic(rfc.url) == "PROJ-E"
+
+    def test_shadow_claim_is_not_reclassified(self, tmp_path):
+        orch, _, _, clf, _ = self._orch(tmp_path, claim_mode="shadow")
+        orch.run()
+        orch.run()
+        clf.classify.assert_called_once()
 
     def test_get_issues_called_with_is_open(self, tmp_path):
         orch, github, _, _, _ = self._orch(tmp_path, claim_mode="auto")
@@ -616,6 +650,27 @@ class TestPRLinkedIssueCreation:
         assert summary.issues_created == 1
         assert not state.is_issue_not_claiming(linked.url)
 
+    def test_failed_linked_issue_create_is_retried(self, tmp_path):
+        linked = make_linked_issue()
+        orch, jira, state, _ = self._orch(
+            tmp_path, claim_mode="auto", linked_issues=[linked]
+        )
+        jira.create_ticket.side_effect = [
+            _http_error(400),
+            jira.create_ticket.return_value,
+        ]
+        assert orch.run().errors == 1
+        assert orch.run().issues_created == 1
+        assert state.ticketless_intent(linked.url) is None
+
+    def test_shadow_linked_issue_is_not_retried(self, tmp_path):
+        linked = make_linked_issue()
+        orch, _, _, _ = self._orch(
+            tmp_path, claim_mode="shadow", linked_issues=[linked]
+        )
+        orch.run()
+        assert orch.run().would_create == 0
+
     def test_ticketed_classification_still_dedups_linked_pr(self, tmp_path):
         linked = make_linked_issue()
         orch, jira, state, _ = self._orch(
@@ -662,6 +717,40 @@ class TestPRTicketCreation:
         assert summary.transitioned == 1
         assert summary.commented == 1
         assert state.is_pr_tracked(pr.url)
+
+    def test_merged_pr_no_match_creates_and_closes(self, tmp_path):
+        pr = make_pr(number=77, state="closed", merged=True)
+        orch, jira, _ = self._orch(tmp_path, pr)
+        orch._resolver = StatusResolver(significant_comments_threshold=3)
+        summary = orch.run()
+
+        assert summary.pr_tickets_created == 1
+        jira.transition_ticket.assert_called_once_with(
+            jira.create_ticket.return_value, "Done"
+        )
+
+    def test_merged_pr_leaves_its_done_ticket_alone(self, tmp_path):
+        pr = make_pr(number=77, state="closed", merged=True)
+        orch, jira, _ = self._orch(tmp_path, pr)
+        jira.find_tracking_ticket.return_value = make_ticket(
+            "PROJ-OLD", "Was closed", status="Done"
+        )
+        orch.run()
+        jira.create_ticket.assert_not_called()
+        jira.post_comment.assert_not_called()
+
+    def test_bot_bumped_merged_pr_does_not_create(self, tmp_path):
+        pr = make_pr(
+            number=77,
+            state="closed",
+            merged=True,
+            last_human_activity_at=(
+                datetime.now(timezone.utc) - timedelta(days=30)
+            ).isoformat(),
+        )
+        orch, jira, _ = self._orch(tmp_path, pr)
+        orch.run()
+        jira.create_ticket.assert_not_called()
 
     def test_closed_pr_does_not_create(self, tmp_path):
         orch, jira, _ = self._orch(tmp_path, make_pr(number=77, state="closed"))

@@ -332,12 +332,14 @@ class SyncState:
     def is_issue_not_claiming(self, issue_url: str) -> bool:
         """Check if the issue's stored classification is a not_claiming
         comment verdict with no ticket attached."""
+        return self.ticketless_intent(issue_url) == "not_claiming"
+
+    def ticketless_intent(self, issue_url: str) -> str | None:
+        """The issue's stored intent while it has no ticket attached, else None."""
         entry = self._data["classifications"].get(issue_url)
-        return (
-            entry is not None
-            and entry.get("intent") == "not_claiming"
-            and not entry.get("ticket_key")
-        )
+        if entry is None or entry.get("ticket_key"):
+            return None
+        return entry.get("intent")
 
     def record_issue_classification(
         self, issue_url: str, intent: str, reason: str
