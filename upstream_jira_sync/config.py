@@ -679,6 +679,7 @@ def _load_roster(config_dir: str, roster_file: str) -> list[TeamMember]:
         TeamMember(
             github=str(m.get("github", "")),
             jira_email=str(m.get("jira_email", "")),
+            teams=tuple(str(t) for t in m.get("teams") or ()),
         )
         for m in entries
     ]

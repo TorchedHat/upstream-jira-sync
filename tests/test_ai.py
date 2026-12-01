@@ -501,6 +501,12 @@ class TestTeamClassifier:
         assert "- Team Beta" in prompt
         assert "Fix reconnect" in prompt
         assert "net/a.py" in prompt
+        assert "(not listed)" in prompt
+
+    def test_member_teams_reach_the_prompt(self):
+        clf, llm = self._classifier("[]")
+        clf.classify_ordered("t", "b", (), ("Team Beta",))
+        assert "the work itself decides): Team Beta" in llm.calls[0]["user_message"]
 
 
 class TestTeamsHelpers:

@@ -623,8 +623,11 @@ class TeamClassifier:
         pr_title: str,
         pr_body: str,
         file_paths: tuple[str, ...],
+        member_teams: Sequence[str] = (),
     ) -> list[str]:
-        """Canonical team names for this PR, primary owner first. Empty on failure or uncertainty."""
+        """Canonical team names for this PR, primary owner first. Empty on failure or uncertainty.
+
+        `member_teams` reaches the prompt only when the skill uses {member_teams}."""
         body = pr_body or ""
         if len(body) > MAX_PR_BODY_CHARS:
             body = body[:MAX_PR_BODY_CHARS] + "\n[...body truncated...]"
@@ -640,6 +643,7 @@ class TeamClassifier:
             pr_title=pr_title,
             pr_body=body,
             file_paths=paths,
+            member_teams=", ".join(member_teams) or "(not listed)",
         )
         try:
             response = self._llm.complete(

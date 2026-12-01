@@ -114,7 +114,7 @@ class TicketTagger:
         self._pr_files_cache[pr_url] = paths
         return paths
 
-    def ordered_teams_for_pr(self, pr: PullRequest) -> list[str]:
+    def ordered_teams_for_pr(self, pr: PullRequest, member: TeamMember) -> list[str]:
         """Classified team names for this PR, primary owner first. Empty when unclassifiable."""
         if not (self._team_classifier and self._config.enable_team_assignment):
             return []
@@ -126,12 +126,14 @@ class TicketTagger:
             return []
         files = self.get_pr_files(repo, pr.number, pr.url)
         return self._team_classifier.classify_ordered(
-            pr.title or "", pr.body or "", files
+            pr.title or "", pr.body or "", files, member.teams
         )
 
-    def team_assignment_for_pr(self, pr: PullRequest) -> tuple[list[str], str | None]:
+    def team_assignment_for_pr(
+        self, pr: PullRequest, member: TeamMember
+    ) -> tuple[list[str], str | None]:
         """(team labels, primary team id) from a single classification."""
-        teams = self.ordered_teams_for_pr(pr)
+        teams = self.ordered_teams_for_pr(pr, member)
         return (
             teams_to_labels(self._config.teams, teams),
             primary_team_id(self._config.teams, teams),
@@ -157,7 +159,7 @@ class TicketTagger:
                     ticket.key,
                 )
                 continue
-            teams = self._classify_ticket_teams(ticket)
+            teams = self._classify_ticket_teams(ticket, member)
             if not teams:
                 continue
             labels = teams_to_labels(self._config.teams, teams)
@@ -195,7 +197,9 @@ class TicketTagger:
                 summary.team_assigned += 1
             log.info("  Tagged %s team=%s labels=%s", ticket.key, team_id, labels)
 
-    def _classify_ticket_teams(self, ticket: JiraTicket) -> list[str]:
+    def _classify_ticket_teams(
+        self, ticket: JiraTicket, member: TeamMember
+    ) -> list[str]:
         """Ordered teams for a ticket: from its linked PR if present, else its text.
 
         Container issues are always classified from their own summary/description:
@@ -217,9 +221,9 @@ class TicketTagger:
                 return []
             if pr is None:
                 return []
-            return self.ordered_teams_for_pr(pr)
+            return self.ordered_teams_for_pr(pr, member)
         return self._team_classifier.classify_ordered(
-            ticket.summary or "", ticket.description or "", ()
+            ticket.summary or "", ticket.description or "", (), member.teams
         )
 
     def _sweep_cutoff(self) -> date | None:

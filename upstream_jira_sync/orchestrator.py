@@ -302,7 +302,9 @@ class SyncOrchestrator:
         fields: dict = {}
         source_pr = source if isinstance(source, PullRequest) else None
         if source_pr is not None:
-            team_labels, team_id = self._tagger.team_assignment_for_pr(source_pr)
+            team_labels, team_id = self._tagger.team_assignment_for_pr(
+                source_pr, member
+            )
             if (
                 team_labels or team_id
             ) and self._config.team_assignment_mode == "shadow":

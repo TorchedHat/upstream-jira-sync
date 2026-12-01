@@ -52,6 +52,7 @@ Title: {pr_title}
 Body: {pr_body}
 Changed files:
 {file_paths}
+Author's teams (a tie-breaker only; the work itself decides): {member_teams}
 
 Respond ONLY with a valid JSON array of team-name strings. No markdown fences, no explanation.
 ["<team name>", ...]

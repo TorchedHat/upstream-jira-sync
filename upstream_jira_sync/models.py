@@ -241,6 +241,8 @@ class TeamMember:
 
     github: str
     jira_email: str
+    # Team names the member belongs to; a hint for team classification.
+    teams: tuple[str, ...] = ()
 
     def __str__(self) -> str:
         return f"@{self.github}"
