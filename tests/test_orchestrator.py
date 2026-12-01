@@ -1303,7 +1303,7 @@ class TestTeamAssignment:
         orch._backfill_team_labels(MEMBER, [ticket], SyncSummary())
 
         classifier.classify_ordered.assert_called_once_with(
-            "Mitigate reconnect storms", "transport reconnect backoff work", ()
+            "Mitigate reconnect storms", "transport reconnect backoff work", (), ()
         )
         jira.set_team.assert_called_once_with(
             "PROJ-9", "team-uuid-alpha", "customfield_11111"

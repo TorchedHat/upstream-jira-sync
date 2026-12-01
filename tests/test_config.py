@@ -264,11 +264,14 @@ class TestAppConfigLoad:
     def test_roster_yaml_env_wins_over_roster_file(self, tmp_path):
         path = self._write_config(tmp_path)
         env = dict(self._ENV)
-        env["ROSTER_YAML"] = "- github: hubot\n  jira_email: hubot@example.com\n"
+        env["ROSTER_YAML"] = (
+            "- github: hubot\n  jira_email: hubot@example.com\n  teams: [Team Alpha]\n"
+        )
         with patch.dict(os.environ, env, clear=True):
             config = AppConfig.load(path)
 
         assert [m.github for m in config.team] == ["hubot"]
+        assert config.team[0].teams == ("Team Alpha",)
 
     def test_missing_roster_fails_runtime_but_not_offline(self, tmp_path):
         path = self._write_config(tmp_path)
