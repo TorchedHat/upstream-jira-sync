@@ -130,6 +130,30 @@ class TestSyncFlow:
         assert jira.post_comment.call_args.args[2] == "Code Review"
         assert state.is_commented(pr.url, "PROJ-100")
 
+    def test_merged_pr_does_not_close_ticket_with_another_open_pr(self, tmp_path):
+        pr = make_pr(number=42, state="closed", merged=True)
+        now = datetime.now(timezone.utc).isoformat()
+        other = make_pr(number=43, last_human_activity_at=now)
+        ticket = make_ticket("PROJ-100", "Two PRs", status="Code Review")
+        ticket.remote_links = [pr.url, other.url]
+
+        orch, github, jira, _, _ = _make_orchestrator(
+            tmp_path,
+            pr_reviews=[PRWithReview(pr, ReviewDecision.NONE, 0)],
+            tickets=[ticket],
+            match_result=MatchResult(ticket=ticket, confidence="high", reason="t"),
+            target_status=CanonicalStatus.DONE,
+        )
+        github.get_pr.return_value = other
+
+        orch.run()
+        jira.transition_ticket.assert_not_called()
+
+        idle = (datetime.now(timezone.utc) - timedelta(days=365)).isoformat()
+        github.get_pr.return_value = make_pr(number=43, last_human_activity_at=idle)
+        orch.run()
+        jira.transition_ticket.assert_called_once()
+
     def test_matched_container_is_never_transitioned(self, tmp_path):
         # R5: the backstop respects the configured container type, not "Epic".
         pr = make_pr(number=42, state="closed", merged=True)

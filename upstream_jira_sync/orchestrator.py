@@ -734,6 +734,16 @@ class SyncOrchestrator:
                 pr, pr_review.review_decision, pr_review.changes_requested_count
             )
 
+            if target_status is CanonicalStatus.DONE and self._has_other_open_pr(
+                ticket, pr
+            ):
+                log.info(
+                    "  %s has another open PR -- PR #%d does not close it",
+                    ticket.key,
+                    pr.number,
+                )
+                return
+
             if pr.is_cancelled:
                 self._handle_cancelled_pr(pr, ticket, member, summary)
                 return
@@ -1198,6 +1208,21 @@ class SyncOrchestrator:
                 summary.errors += 1
                 log.exception("  Failed to close stale ticket %s", ticket.key)
 
+    def _has_other_open_pr(self, ticket: JiraTicket, pr: PullRequest) -> bool:
+        """Whether a different PR linked to the ticket is open and not idle past
+        stale_pr_close_days."""
+        days = self._config.stale_pr_close_days
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        for url in ticket.pr_links:
+            if url == pr.url:
+                continue
+            other = self._fetch_pr_for_url(url)
+            if other is None or other.state != "open":
+                continue
+            if days <= 0 or not self._is_pr_stale(other, cutoff):
+                return True
+        return False
+
     def _fetch_pr_for_url(self, pr_url: str) -> PullRequest | None:
         try:
             number = pr_number_from_github_url(pr_url)
@@ -1205,7 +1230,7 @@ class SyncOrchestrator:
                 return None
             return self._github.get_pr(repo_from_github_url(pr_url), number)
         except Exception:
-            log.exception("  Failed to fetch PR %s -- skipping stale check", pr_url)
+            log.exception("  Failed to fetch PR %s", pr_url)
             return None
 
     def _human_activity_expired(self, pr: PullRequest) -> bool:
