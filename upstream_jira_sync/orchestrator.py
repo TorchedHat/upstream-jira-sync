@@ -740,13 +740,6 @@ class SyncOrchestrator:
             held = target_status is CanonicalStatus.DONE and self._has_other_open_pr(
                 ticket, pr, member
             )
-            if held:
-                log.info(
-                    "  %s has another open PR -- PR #%d does not close it",
-                    ticket.key,
-                    pr.number,
-                )
-
             if pr.is_cancelled:
                 if not held:
                     self._handle_cancelled_pr(pr, ticket, member, summary)
@@ -1181,11 +1174,7 @@ class SyncOrchestrator:
             if any(pr.effectively_merged for pr in prs):
                 # A merged PR normally closes the ticket itself; only the member's
                 # open PRs can have held that close back.
-                prs = [
-                    pr
-                    for pr in prs
-                    if pr.state == "open" and self._is_members_pr(pr, member)
-                ]
+                prs = [pr for pr in prs if self._is_members_open_pr(pr, member)]
                 if not prs:
                     continue
             if not all(self._is_pr_stale(pr, cutoff) for pr in prs):
@@ -1239,18 +1228,19 @@ class SyncOrchestrator:
             except Exception:
                 log.warning("  Could not fetch %s -- leaving %s open", url, ticket.key)
                 return True
-            if other is None or other.state != "open":
-                continue
-            if not self._is_members_pr(other, member):
+            if other is None or not self._is_members_open_pr(other, member):
                 continue
             if days <= 0 or not self._is_pr_stale(other, cutoff):
+                log.info("  %s stays open for %s", ticket.key, other.url)
                 return True
         return False
 
     @staticmethod
-    def _is_members_pr(pr: PullRequest, member: TeamMember) -> bool:
+    def _is_members_open_pr(pr: PullRequest, member: TeamMember) -> bool:
         logins = (pr.author, *pr.commit_authors)
-        return member.github.lower() in (a.lower() for a in logins)
+        return pr.state == "open" and member.github.lower() in (
+            a.lower() for a in logins
+        )
 
     def _lookup_pr(self, pr_url: str) -> PullRequest | None:
         """The PR behind a link, None when it is not a GitHub PR or no longer exists.
@@ -1267,7 +1257,7 @@ class SyncOrchestrator:
         try:
             return self._lookup_pr(pr_url)
         except Exception:
-            log.exception("  Failed to fetch PR %s", pr_url)
+            log.exception("  Failed to fetch PR %s -- skipping stale check", pr_url)
             return None
 
     def _human_activity_expired(self, pr: PullRequest) -> bool:

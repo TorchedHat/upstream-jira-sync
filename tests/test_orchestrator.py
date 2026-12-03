@@ -135,7 +135,8 @@ class TestSyncFlow:
         now = datetime.now(timezone.utc).isoformat()
         other = make_pr(number=43, last_human_activity_at=now, author="octocat")
         ticket = make_ticket("PROJ-100", "Two PRs", status="Code Review")
-        ticket.remote_links = [pr.url, f"{pr.url}/files", other.url]
+        sibling_link = other.url.replace("github.com", "GITHUB.COM")
+        ticket.remote_links = [pr.url, f"{pr.url}/files", sibling_link]
 
         orch, github, jira, _, _ = _make_orchestrator(
             tmp_path,
