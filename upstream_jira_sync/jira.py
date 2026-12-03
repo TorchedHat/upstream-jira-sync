@@ -193,6 +193,7 @@ class JiraClient(BaseHTTPClient):
         try:
             primary = self._find_by_remote_link(canonical, project_key)
             if primary:
+                primary.remote_links = self._get_remote_link_urls(primary.key)
                 return primary
             fallback = self._find_by_summary_description(canonical, project_key)
         except (requests.RequestException, ValueError, KeyError) as exc:
@@ -210,6 +211,7 @@ class JiraClient(BaseHTTPClient):
                 )
             except Exception:
                 log.exception("  Failed to backfill remote link on %s", fallback.key)
+            fallback.remote_links = self._get_remote_link_urls(fallback.key)
             return fallback
 
         return None

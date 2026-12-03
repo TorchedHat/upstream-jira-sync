@@ -28,6 +28,7 @@ from upstream_jira_sync.models import (
     SyncSummary,
     TeamMember,
     issue_number_from_github_url,
+    canonical_github_url,
     pr_number_from_github_url,
     repo_from_github_url,
 )
@@ -627,6 +628,8 @@ class SyncOrchestrator:
                 f"PR #{pr.number}: {pr.title}",
                 relationship="pull request",
             )
+            if pr.url not in ticket.remote_links:
+                ticket.remote_links.append(pr.url)
             for linked in pr.linked_issues:
                 self._jira.add_remote_link(
                     ticket,
@@ -734,18 +737,19 @@ class SyncOrchestrator:
                 pr, pr_review.review_decision, pr_review.changes_requested_count
             )
 
-            if target_status is CanonicalStatus.DONE and self._has_other_open_pr(
-                ticket, pr
-            ):
+            held = target_status is CanonicalStatus.DONE and self._has_other_open_pr(
+                ticket, pr, member
+            )
+            if held:
                 log.info(
                     "  %s has another open PR -- PR #%d does not close it",
                     ticket.key,
                     pr.number,
                 )
-                return
 
             if pr.is_cancelled:
-                self._handle_cancelled_pr(pr, ticket, member, summary)
+                if not held:
+                    self._handle_cancelled_pr(pr, ticket, member, summary)
                 return
 
             # PR is active or merged: any earlier cancel debounce no longer applies.
@@ -754,7 +758,9 @@ class SyncOrchestrator:
             lifecycle = derive_lifecycle_state(
                 pr, pr_review.review_decision, pr_review.changes_requested_count
             )
-            if not self._status_blocked_by_override(ticket, target_status.value):
+            if not held and not self._status_blocked_by_override(
+                ticket, target_status.value
+            ):
                 if self._apply_transition(ticket, target_status):
                     summary.transitioned += 1
                 self._refresh_pr_state_snapshot(
@@ -765,7 +771,7 @@ class SyncOrchestrator:
                 self._jira.post_comment(
                     ticket,
                     pr,
-                    self._status_name(target_status),
+                    ticket.status if held else self._status_name(target_status),
                     match_confidence=match_confidence,
                     match_reason=match_reason,
                 )
@@ -1173,7 +1179,15 @@ class SyncOrchestrator:
             if not all(prs):
                 continue  # couldn't verify a linked PR -- leave the ticket alone
             if any(pr.effectively_merged for pr in prs):
-                continue  # a merged PR is the normal sync path's job, not this one
+                # A merged PR normally closes the ticket itself; only the member's
+                # open PRs can have held that close back.
+                prs = [
+                    pr
+                    for pr in prs
+                    if pr.state == "open" and self._is_members_pr(pr, member)
+                ]
+                if not prs:
+                    continue
             if not all(self._is_pr_stale(pr, cutoff) for pr in prs):
                 continue
 
@@ -1208,27 +1222,50 @@ class SyncOrchestrator:
                 summary.errors += 1
                 log.exception("  Failed to close stale ticket %s", ticket.key)
 
-    def _has_other_open_pr(self, ticket: JiraTicket, pr: PullRequest) -> bool:
-        """Whether a different PR linked to the ticket is open and not idle past
-        stale_pr_close_days."""
+    def _has_other_open_pr(
+        self, ticket: JiraTicket, pr: PullRequest, member: TeamMember
+    ) -> bool:
+        """Whether a different PR linked to the ticket is the member's, open, and not
+        idle past stale_pr_close_days. A failed lookup counts, so it never closes the
+        ticket."""
         days = self._config.stale_pr_close_days
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        own = canonical_github_url(pr.url)
         for url in ticket.pr_links:
-            if url == pr.url:
+            if f"{canonical_github_url(url)}/".startswith(f"{own}/"):
                 continue
-            other = self._fetch_pr_for_url(url)
+            try:
+                other = self._lookup_pr(url)
+            except Exception:
+                log.warning("  Could not fetch %s -- leaving %s open", url, ticket.key)
+                return True
             if other is None or other.state != "open":
+                continue
+            if not self._is_members_pr(other, member):
                 continue
             if days <= 0 or not self._is_pr_stale(other, cutoff):
                 return True
         return False
 
+    @staticmethod
+    def _is_members_pr(pr: PullRequest, member: TeamMember) -> bool:
+        logins = (pr.author, *pr.commit_authors)
+        return member.github.lower() in (a.lower() for a in logins)
+
+    def _lookup_pr(self, pr_url: str) -> PullRequest | None:
+        """The PR behind a link, None when it is not a GitHub PR or no longer exists.
+        Raises when the lookup itself fails."""
+        url = canonical_github_url(pr_url)
+        number = pr_number_from_github_url(url)
+        try:
+            repo = repo_from_github_url(url)
+        except ValueError:
+            return None
+        return self._github.get_pr(repo, number) if number is not None else None
+
     def _fetch_pr_for_url(self, pr_url: str) -> PullRequest | None:
         try:
-            number = pr_number_from_github_url(pr_url)
-            if number is None:
-                return None
-            return self._github.get_pr(repo_from_github_url(pr_url), number)
+            return self._lookup_pr(pr_url)
         except Exception:
             log.exception("  Failed to fetch PR %s", pr_url)
             return None
