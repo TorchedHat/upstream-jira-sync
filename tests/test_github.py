@@ -310,6 +310,26 @@ class TestSearchQueries:
         assert pr.number == 9
         assert pr.state == "closed" and pr.merged is False
 
+    def test_get_pr_tells_a_missing_pr_from_an_unreadable_repo(self):
+        client = _client()
+        client._session = MagicMock()
+
+        def not_found(path, data):
+            return _graphql_resp(
+                {"data": data, "errors": [{"type": "NOT_FOUND", "path": path}]}
+            )
+
+        client._session.request.return_value = not_found(
+            ["repository", "pullRequest"], {"repository": {"pullRequest": None}}
+        )
+        assert client.get_pr("exampleorg/widgets", 9) is None
+
+        client._session.request.return_value = not_found(
+            ["repository"], {"repository": None}
+        )
+        with pytest.raises(RuntimeError):
+            client.get_pr("exampleorg/private", 9)
+
 
 class TestCompetingPR:
     def _competing_client(self, nodes) -> GitHubClient:

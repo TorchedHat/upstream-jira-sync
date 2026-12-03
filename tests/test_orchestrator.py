@@ -130,6 +130,60 @@ class TestSyncFlow:
         assert jira.post_comment.call_args.args[2] == "Code Review"
         assert state.is_commented(pr.url, "PROJ-100")
 
+    def test_merged_pr_does_not_close_ticket_with_another_open_pr(self, tmp_path):
+        pr = make_pr(number=42, state="closed", merged=True)
+        now = datetime.now(timezone.utc).isoformat()
+        other = make_pr(number=43, last_human_activity_at=now, author="octocat")
+        ticket = make_ticket("PROJ-100", "Two PRs", status="Code Review")
+        sibling_link = other.url.replace("github.com", "GITHUB.COM")
+        ticket.remote_links = [pr.url, f"{pr.url}/files", sibling_link]
+
+        orch, github, jira, _, _ = _make_orchestrator(
+            tmp_path,
+            pr_reviews=[PRWithReview(pr, ReviewDecision.NONE, 0)],
+            tickets=[ticket],
+            match_result=MatchResult(ticket=ticket, confidence="high", reason="t"),
+            target_status=CanonicalStatus.DONE,
+        )
+        github.get_pr.return_value = other
+
+        orch.run()
+        jira.transition_ticket.assert_not_called()
+        assert jira.post_comment.call_args.args[2] == "Code Review"
+
+        github.get_pr.side_effect = RuntimeError("rate limited")
+        orch.run()
+        jira.transition_ticket.assert_not_called()
+        github.get_pr.side_effect = None
+
+        idle = (datetime.now(timezone.utc) - timedelta(days=365)).isoformat()
+        github.get_pr.return_value = make_pr(
+            number=43, last_human_activity_at=idle, author="octocat"
+        )
+        orch.run()
+        jira.transition_ticket.assert_called_once()
+
+    def test_someone_elses_open_pr_does_not_hold_ticket_open(self, tmp_path):
+        pr = make_pr(number=42, state="closed", merged=True)
+        ticket = make_ticket("PROJ-100", "Has a reference PR", status="Code Review")
+        ticket.remote_links = [pr.url, make_pr(number=43).url]
+
+        orch, github, jira, _, _ = _make_orchestrator(
+            tmp_path,
+            pr_reviews=[PRWithReview(pr, ReviewDecision.NONE, 0)],
+            tickets=[ticket],
+            match_result=MatchResult(ticket=ticket, confidence="high", reason="t"),
+            target_status=CanonicalStatus.DONE,
+        )
+        github.get_pr.return_value = make_pr(
+            number=43,
+            last_human_activity_at=datetime.now(timezone.utc).isoformat(),
+            commit_authors=("stranger",),
+        )
+
+        orch.run()
+        jira.transition_ticket.assert_called_once()
+
     def test_matched_container_is_never_transitioned(self, tmp_path):
         # R5: the backstop respects the configured container type, not "Epic".
         pr = make_pr(number=42, state="closed", merged=True)
@@ -901,6 +955,43 @@ class TestCloseStaleTickets:
         summary, jira, ticket = self._run(tmp_path, "auto", pr=bot_bumped)
         jira.transition_ticket.assert_called_once_with(ticket, "Done")
         assert summary.stale_closed == 1
+
+    def _run_merged_plus_idle(self, tmp_path, author, state="open"):
+        idle = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+        merged_url = "https://github.com/exampleorg/widgets/pull/122"
+        ticket = JiraTicket(
+            key="PROJ-1",
+            summary="s",
+            status="In Review",
+            url="u",
+            remote_links=[merged_url, self.PR_URL],
+        )
+        orch, github, jira, _, _ = _make_orchestrator(
+            tmp_path,
+            tickets=[ticket],
+            config=make_config(stale_pr_close_days=21, stale_pr_close_mode="auto"),
+        )
+        github.get_pr.side_effect = lambda repo, number: (
+            make_pr(number=122, state="closed", merged=True)
+            if number == 122
+            else make_pr(
+                number=123, state=state, last_human_activity_at=idle, author=author
+            )
+        )
+        orch.run()
+        return jira, ticket
+
+    def test_sweep_closes_ticket_whose_only_unmerged_pr_is_idle(self, tmp_path):
+        jira, ticket = self._run_merged_plus_idle(tmp_path, author="octocat")
+        jira.transition_ticket.assert_called_once_with(ticket, "Done")
+
+    def test_sweep_ignores_someone_elses_idle_pr_beside_a_merged_one(self, tmp_path):
+        jira, _ = self._run_merged_plus_idle(tmp_path, author="stranger")
+        jira.transition_ticket.assert_not_called()
+
+    def test_sweep_ignores_a_cancelled_pr_beside_a_merged_one(self, tmp_path):
+        jira, _ = self._run_merged_plus_idle(tmp_path, "octocat", state="closed")
+        jira.transition_ticket.assert_not_called()
 
     def test_sweep_defers_merge_label_pr(self, tmp_path):
         # A merge-labeled close is effectively merged (R6): normal close path's job.

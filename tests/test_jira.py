@@ -528,15 +528,19 @@ class TestGetOpenTickets:
 class TestFindTrackingTicket:
     def test_primary_remote_link_hit_returns_ticket(self):
         client = _client()
-        client._request.return_value = _search_hit("PROJ-42")
+        pr_url = "https://github.com/exampleorg/widgets/pull/7"
+        client._request.side_effect = [
+            _search_hit("PROJ-42"),
+            _resp([{"object": {"url": pr_url}}]),
+        ]
 
         result = client.find_tracking_ticket(
             "https://github.com/exampleorg/widgets/issues/1", "PROJ"
         )
 
         assert result is not None and result.key == "PROJ-42"
-        assert client._request.call_count == 1
-        jql = client._request.call_args.kwargs["params"]["jql"]
+        assert result.remote_links == [pr_url]
+        jql = client._request.call_args_list[0].kwargs["params"]["jql"]
         assert "issuesWithRemoteLinksByGlobalId" in jql
 
     def test_fallback_hit_backfills_remote_link(self):
@@ -545,6 +549,9 @@ class TestFindTrackingTicket:
             _resp({"issues": []}),
             _search_hit("PROJ-99"),
             _resp({}),
+            _resp(
+                [{"object": {"url": "https://github.com/exampleorg/widgets/pull/7"}}]
+            ),
         ]
 
         result = client.find_tracking_ticket(
@@ -552,6 +559,7 @@ class TestFindTrackingTicket:
         )
 
         assert result is not None and result.key == "PROJ-99"
+        assert result.remote_links == ["https://github.com/exampleorg/widgets/pull/7"]
         backfill = client._request.call_args_list[2]
         assert backfill.args[0] == "POST"
         assert backfill.args[1].endswith("/remotelink")

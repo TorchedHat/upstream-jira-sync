@@ -261,8 +261,16 @@ class GitHubClient(BaseHTTPClient):
         """GitHub search qualifier joining all configured repos as OR."""
         return " ".join(f"repo:{r}" for r in self._repos)
 
-    def _graphql(self, query: str, variables: dict[str, Any]) -> dict:
-        """Execute a GraphQL query and return the data dict."""
+    def _graphql(
+        self,
+        query: str,
+        variables: dict[str, Any],
+        missing_ok: tuple[str, ...] = (),
+    ) -> dict:
+        """Execute a GraphQL query and return the data dict.
+
+        A NOT_FOUND error at exactly the missing_ok path is not raised; that
+        field is simply null in the returned data."""
         resp = self._request(
             "POST",
             self._graphql_url,
@@ -270,10 +278,17 @@ class GitHubClient(BaseHTTPClient):
         )
         result = resp.json()
 
-        if "errors" in result:
-            raise RuntimeError(
-                f"GraphQL errors: {json.dumps(result['errors'], indent=2)}"
+        errors = [
+            e
+            for e in result.get("errors", [])
+            if not (
+                missing_ok
+                and e.get("type") == "NOT_FOUND"
+                and tuple(e.get("path") or ()) == missing_ok
             )
+        ]
+        if errors:
+            raise RuntimeError(f"GraphQL errors: {json.dumps(errors, indent=2)}")
 
         data = result.get("data")
         if data is None:
@@ -748,6 +763,7 @@ class GitHubClient(BaseHTTPClient):
           merged
           isDraft
           updatedAt
+          author { login }
           labels(first: 20) { nodes { name } }
 """
         + _PR_ACTIVITY_FIELDS
@@ -759,11 +775,13 @@ class GitHubClient(BaseHTTPClient):
     )
 
     def get_pr(self, repo: str, pr_number: int) -> PullRequest | None:
-        """Fetch one PR's current state (no reviews / linked issues). None if missing."""
+        """Fetch one PR's current state (no reviews / linked issues). None if the
+        repository is readable and has no such PR; an unreadable repository raises."""
         owner, _, name = repo.partition("/")
         data = self._graphql(
             self._PR_BY_NUMBER_QUERY,
             {"owner": owner, "name": name, "number": pr_number},
+            missing_ok=("repository", "pullRequest"),
         )
         node = (data.get("repository") or {}).get("pullRequest")
         if not node:
@@ -780,6 +798,7 @@ class GitHubClient(BaseHTTPClient):
             last_human_activity_at=_last_human_activity(
                 node, self._ignore_activity_authors
             ),
+            author=(node.get("author") or {}).get("login", ""),
             labels=_labels_from_node(node),
             commit_authors=_commit_author_logins(node, self._ignore_activity_authors),
             merge_labels=self._merge_labels,
